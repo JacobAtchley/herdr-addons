@@ -109,9 +109,10 @@ the range changes; models past 6 are `dim`.
   has a tooltip (day, cost, tokens, per-model split; limit "% used, % left,
   Resets Nov 6 18:00"; session folder and id).
 - **Refresh:** the panel paints at once from the last saved report, then
-  rescans. It rescans every 60s and refetches plan limits every 60s; reset
-  countdowns repaint every 30s. The refresh button rescans now;
-  shift-click drops the cache and rebuilds it from scratch.
+  rescans. It rescans every 60s and refetches plan limits every 5 minutes;
+  reset countdowns repaint every 30s. The refresh button rescans and refetches
+  limits now; shift-click drops the cache and rebuilds it from scratch, and
+  refetches limits even during a rate-limit backoff.
 - **Limits failing:** if the fetch fails the row keeps the last good figures,
   marked stale, with the reason as the tooltip.
 - **Today / 7d / …** are calendar days in local time ending today. "All" runs
@@ -189,6 +190,10 @@ the range changes; models past 6 are `dim`.
   JS only sees the figures. The endpoint is undocumented and its shape has
   changed once, so parse both shapes and fail soft with an `{error}` (exit 0).
   A 401 means the login expired: "run claude once to refresh it".
+  A 429 means the endpoint is rate limiting (Claude Code polls it too):
+  `limits.py` writes `limits-backoff.json` in the cache (Retry-After, else 2→30
+  minutes doubling) and skips the call until it passes, so every open copy of
+  the mod backs off together; `--force` ignores it.
 - **gpui:** pills and icon buttons stop `mouse_down` propagation so the dialog
   doesn't take the click as a drag. Every hoverable or tooltipped element needs
   a unique `.id()`. The `line` chart's paths use percentage coordinates so they
