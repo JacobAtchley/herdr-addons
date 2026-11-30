@@ -14,6 +14,10 @@ Rate limits: on HTTP 429 it writes ~/.cache/cc-usage-herdr/limits-backoff.json
 (Retry-After if the server sends one, else doubling from 2 to 30 minutes) and,
 until that passes, answers with an error without calling the endpoint, so every
 open copy of the mod backs off together. `--force` ignores the backoff.
+
+Freshness: a cached result younger than FRESH_SEC is printed without calling
+the endpoint, so reopening the panel or several copies of the mod share one
+fetch. `--now` (and `--force`) skip that.
 """
 import json
 import os
@@ -27,6 +31,7 @@ URL = "https://api.anthropic.com/api/oauth/usage"
 CACHE = os.path.expanduser("~/.cache/cc-usage-herdr/limits.json")
 BACKOFF = os.path.expanduser("~/.cache/cc-usage-herdr/limits-backoff.json")
 BACKOFF_MIN, BACKOFF_MAX = 120, 1800
+FRESH_SEC = 300
 LABELS = {
     "five_hour": "5-hour window",
     "seven_day": "Weekly",
@@ -82,9 +87,25 @@ def mins(sec):
     return f"{max(1, round(sec / 60))}m"
 
 
+def fresh_cache():
+    try:
+        with open(CACHE) as f:
+            c = json.load(f)
+        if c.get("limits") and time.time() - float(c.get("fetched", 0)) < FRESH_SEC:
+            return c
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return None
+
+
 def main():
+    force = "--force" in sys.argv
+    if not force and "--now" not in sys.argv:
+        c = fresh_cache()
+        if c:
+            out(c)
     until, _ = read_backoff()
-    if "--force" not in sys.argv and until > time.time():
+    if not force and until > time.time():
         out({"error": f"Rate limited by the usage endpoint; retrying in {mins(until - time.time())}"})
     tok = token()
     if not tok:
