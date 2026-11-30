@@ -26,7 +26,7 @@ const GROUPS = [
 ];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const REFRESH_MS = 60000;
-const LIMITS_MS = 60000;
+const LIMITS_MS = 300000; // the endpoint rate-limits; limits.py also backs off on 429
 // Plan limits: ./limits.py prints them (and keeps a copy in the cache file);
 // without it the row reads whatever the cache file holds.
 const LIMITS_CACHE = "/.cache/cc-usage-herdr/limits.json";
@@ -160,13 +160,13 @@ export default class CcUsage extends View {
     cx.timer.every(30000, (cx) => { if (this.limits?.limits?.length) cx.notify(); });
   }
 
-  loadLimits(cx) {
+  loadLimits(cx, force = false) {
     if (this.limitsBusy) return;
     this.limitsBusy = true;
     cx.spawn(async (cx) => {
       let res = null;
       try {
-        const r = await exec("python3", [`${appHome()}/mods/cc-usage/limits.py`]);
+        const r = await exec("python3", [`${appHome()}/mods/cc-usage/limits.py`, ...(force ? ["--force"] : [])]);
         if (r.code === 0) res = JSON.parse(r.stdout);
       } catch {}
       if (!res || res.error) {
@@ -221,7 +221,7 @@ export default class CcUsage extends View {
       .child(v_flex().flex_none().gap(2)
         .child(div().text_size(12).font_semibold().text_color(t.muted).child("Plan limits"))
         .child(div().text_size(10.5).text_color(L.stale ? t.ansi3 : t.dim)
-          .tooltip(L.stale ? String(L.stale) : "Refreshed every minute")
+          .tooltip(L.stale ? String(L.stale) : "Refreshed every 5 minutes")
           .child(L.fetched ? (L.stale ? `stale · ${ago(now - L.fetched)}` : ago(now - L.fetched)) : "")))
       .children(cells));
   }
@@ -388,7 +388,7 @@ export default class CcUsage extends View {
       .child(div().flex_1())
       .child(this.segmented(t, "range", RANGES, this.range, (k, cx) => this.set("range", k, cx)))
       .child(div().text_size(11).text_color(this.error ? t.blocked : t.dim).child(this.error ? "scan failed" : this.loading ? "scanning…" : age))
-      .child(this.iconButton(t, "refresh", "mods/cc-usage/refresh.svg", "Rescan (shift-click: rebuild cache)", (e, cx) => this.refresh(cx, Boolean(e?.modifiers?.shift)), this.loading))
+      .child(this.iconButton(t, "refresh", "mods/cc-usage/refresh.svg", "Rescan and refetch limits (shift-click: rebuild cache, ignore rate-limit backoff)", (e, cx) => { const shift = Boolean(e?.modifiers?.shift); this.refresh(cx, shift); this.loadLimits(cx, shift); }, this.loading))
       .when(Boolean(props()?.overlay), (el) => el
         .child(this.iconButton(t, "as-pane", "mods/cc-usage/panel-right.svg", "Open beside this pane", () => {
           this.dismiss();

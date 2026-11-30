@@ -9,6 +9,11 @@ token never leaves this process: it is not printed, logged or cached.
 Output: {"fetched": <epoch>, "limits": [{"key", "label", "used", "resets_at"}]}
     or  {"error": "<reason>"} (exit 0, so the pane can show the reason).
 A copy of a good result is kept in ~/.cache/cc-usage-herdr/limits.json.
+
+Rate limits: on HTTP 429 it writes ~/.cache/cc-usage-herdr/limits-backoff.json
+(Retry-After if the server sends one, else doubling from 2 to 30 minutes) and,
+until that passes, answers with an error without calling the endpoint, so every
+open copy of the mod backs off together. `--force` ignores the backoff.
 """
 import json
 import os
@@ -20,6 +25,8 @@ import urllib.request
 
 URL = "https://api.anthropic.com/api/oauth/usage"
 CACHE = os.path.expanduser("~/.cache/cc-usage-herdr/limits.json")
+BACKOFF = os.path.expanduser("~/.cache/cc-usage-herdr/limits-backoff.json")
+BACKOFF_MIN, BACKOFF_MAX = 120, 1800
 LABELS = {
     "five_hour": "5-hour window",
     "seven_day": "Weekly",
@@ -46,7 +53,39 @@ def token():
         return None
 
 
+def read_backoff():
+    try:
+        with open(BACKOFF) as f:
+            b = json.load(f)
+        return float(b.get("until", 0)), float(b.get("delay", 0))
+    except (OSError, ValueError, AttributeError):
+        return 0.0, 0.0
+
+
+def write_backoff(retry_after):
+    _, prev = read_backoff()
+    try:
+        delay = float(retry_after)
+    except (TypeError, ValueError):
+        delay = min(BACKOFF_MAX, max(BACKOFF_MIN, prev * 2))
+    delay = max(60.0, delay)
+    try:
+        os.makedirs(os.path.dirname(BACKOFF), exist_ok=True)
+        with open(BACKOFF, "w") as f:
+            json.dump({"until": time.time() + delay, "delay": delay}, f)
+    except OSError:
+        pass
+    return delay
+
+
+def mins(sec):
+    return f"{max(1, round(sec / 60))}m"
+
+
 def main():
+    until, _ = read_backoff()
+    if "--force" not in sys.argv and until > time.time():
+        out({"error": f"Rate limited by the usage endpoint; retrying in {mins(until - time.time())}"})
     tok = token()
     if not tok:
         out({"error": "No Claude Code login in the Keychain"})
@@ -59,6 +98,9 @@ def main():
         with urllib.request.urlopen(req, timeout=10) as r:
             data = json.load(r)
     except urllib.error.HTTPError as e:
+        if e.code == 429:
+            delay = write_backoff(e.headers.get("Retry-After"))
+            out({"error": f"Rate limited by the usage endpoint (HTTP 429); retrying in {mins(delay)}"})
         out({"error": "Login expired: run claude once to refresh it" if e.code == 401 else f"Usage endpoint HTTP {e.code}"})
     except Exception as e:
         out({"error": f"Usage endpoint unreachable ({type(e).__name__})"})
@@ -68,6 +110,10 @@ def main():
     if credits:
         limits.append(credits)
     res = {"fetched": int(time.time()), "limits": limits}
+    try:
+        os.remove(BACKOFF)
+    except OSError:
+        pass
     try:
         os.makedirs(os.path.dirname(CACHE), exist_ok=True)
         with open(CACHE, "w") as f:
