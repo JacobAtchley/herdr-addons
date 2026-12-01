@@ -26,10 +26,13 @@ const GROUPS = [
 ];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const REFRESH_MS = 60000;
-const LIMITS_MS = 300000; // the endpoint rate-limits; limits.py also backs off on 429
-// Plan limits: ./limits.py prints them (and keeps a copy in the cache file);
-// without it the row reads whatever the cache file holds.
-const LIMITS_CACHE = "/.cache/cc-usage-herdr/limits.json";
+// Plan limits come only from Claude Code's status line: its JSON carries
+// rate_limits, and ./statusline-tap.py (piped from the status line command)
+// keeps them in this file. No API calls; reread every minute.
+const LIMITS_MS = 60000;
+const LIMITS_FILE = "/.cache/cc-usage-herdr/statusline-limits.json";
+const LIMIT_ROWS = [["five_hour", "5-hour window"], ["seven_day", "Weekly"]];
+const LIMITS_STALE_SEC = 1800; // older than this, the row says "stale"
 
 // ---- formatting
 
@@ -153,32 +156,35 @@ export default class CcUsage extends View {
     });
     this.refresh(cx);
     cx.timer.every(REFRESH_MS, (cx) => this.refresh(cx));
-    this.limits = null; // {fetched, limits:[{key,label,used,resets_at}]} | {error}
+    this.limits = null; // {fetched, limits:[{key,label,used,resets_at}], stale?} | {error}
     this.loadLimits(cx);
     cx.timer.every(LIMITS_MS, (cx) => this.loadLimits(cx));
     // The reset countdowns tick down between fetches.
     cx.timer.every(30000, (cx) => { if (this.limits?.limits?.length) cx.notify(); });
   }
 
-  loadLimits(cx, force = false) {
-    if (this.limitsBusy) return;
-    this.limitsBusy = true;
+  loadLimits(cx) {
     cx.spawn(async (cx) => {
-      let res = null;
+      let res = { error: "no figures yet: add the status line hook (see RECIPE.md) and run a Claude Code session" };
+      const raw = await readTextFile(home() + LIMITS_FILE).catch(() => null);
       try {
-        const r = await exec("python3", [`${appHome()}/mods/cc-usage/limits.py`, ...(force ? ["--force"] : [])]);
-        if (r.code === 0) res = JSON.parse(r.stdout);
+        const d = raw && JSON.parse(raw);
+        const rl = d?.rate_limits;
+        const limits = LIMIT_ROWS
+          .filter(([k]) => typeof rl?.[k]?.used_percentage === "number")
+          .map(([k, label]) => ({
+            key: k,
+            label,
+            used: rl[k].used_percentage,
+            resets_at: typeof rl[k].resets_at === "number" ? new Date(rl[k].resets_at * 1000).toISOString() : null,
+          }));
+        if (limits.length && typeof d.at === "number") {
+          const age = Date.now() / 1000 - d.at;
+          res = { fetched: d.at, limits };
+          if (age > LIMITS_STALE_SEC) res.stale = `Claude Code's status line last reported these ${ago(age)}`;
+        }
       } catch {}
-      if (!res || res.error) {
-        // No fetcher, or it failed: fall back to the last good figures.
-        const cached = await readTextFile(home() + LIMITS_CACHE).catch(() => null);
-        try {
-          const c = cached && JSON.parse(cached);
-          if (c?.limits?.length) res = { ...c, stale: res?.error ?? "showing the last fetched figures" };
-        } catch {}
-      }
-      this.limits = res ?? { error: "not connected" };
-      this.limitsBusy = false;
+      this.limits = res;
       cx.notify();
     });
   }
@@ -195,7 +201,7 @@ export default class CcUsage extends View {
       return wrap(h_flex().gap(8).items_center()
         .child(div().text_size(12).font_semibold().text_color(t.muted).child("Plan limits"))
         .child(div().text_size(11.5).text_color(t.dim).child(
-          L.error === "not connected" ? "Not connected: limits.py is missing." : `Unavailable: ${L.error}`)));
+          `Unavailable: ${L.error}`)));
     }
     const cells = L.limits.map((l) => {
       const used = Math.max(0, Math.min(100, l.used));
@@ -212,16 +218,16 @@ export default class CcUsage extends View {
           .child(div().text_size(11.5).text_color(t.muted).truncate().child(l.label))
           .child(div().flex_1())
           .when(Boolean(word), (el) => el.child(div().text_size(10.5).font_semibold().text_color(color).child(word))))
-        .child(div().text_size(17).font_semibold().text_color(t.foreground).child(l.left_text || `${left.toFixed(0)}% left`))
+        .child(div().text_size(17).font_semibold().text_color(t.foreground).child(`${left.toFixed(0)}% left`))
         .child(div().w_full().h(6).rounded(3).bg(alpha(t.foreground, 0.08))
           .child(div().h_full().rounded(3).bg(color).w(`${Math.max(used, used > 0 ? 2 : 0)}%`)))
-        .child(div().text_size(11).text_color(t.dim).truncate().child(l.note || resetIn || " "));
+        .child(div().text_size(11).text_color(t.dim).truncate().child(resetIn || " "));
     });
     return wrap(h_flex().w_full().gap(20).items_center().flex_wrap()
       .child(v_flex().flex_none().gap(2)
         .child(div().text_size(12).font_semibold().text_color(t.muted).child("Plan limits"))
         .child(div().text_size(10.5).text_color(L.stale ? t.ansi3 : t.dim)
-          .tooltip(L.stale ? String(L.stale) : "Refreshed every 5 minutes")
+          .tooltip(String(L.stale || "From Claude Code's status line, reread every minute"))
           .child(L.fetched ? (L.stale ? `stale · ${ago(now - L.fetched)}` : ago(now - L.fetched)) : "")))
       .children(cells));
   }
@@ -388,7 +394,7 @@ export default class CcUsage extends View {
       .child(div().flex_1())
       .child(this.segmented(t, "range", RANGES, this.range, (k, cx) => this.set("range", k, cx)))
       .child(div().text_size(11).text_color(this.error ? t.blocked : t.dim).child(this.error ? "scan failed" : this.loading ? "scanning…" : age))
-      .child(this.iconButton(t, "refresh", "mods/cc-usage/refresh.svg", "Rescan and refetch limits (shift-click: rebuild cache, ignore rate-limit backoff)", (e, cx) => { const shift = Boolean(e?.modifiers?.shift); this.refresh(cx, shift); this.loadLimits(cx, shift); }, this.loading))
+      .child(this.iconButton(t, "refresh", "mods/cc-usage/refresh.svg", "Rescan (shift-click: rebuild cache)", (e, cx) => { this.refresh(cx, Boolean(e?.modifiers?.shift)); this.loadLimits(cx); }, this.loading))
       .when(Boolean(props()?.overlay), (el) => el
         .child(this.iconButton(t, "as-pane", "mods/cc-usage/panel-right.svg", "Open beside this pane", () => {
           this.dismiss();
