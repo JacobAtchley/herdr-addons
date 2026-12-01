@@ -33,13 +33,13 @@ corners. Labels are `muted`, secondary text `dim`, figures `foreground`.
   "Plan limits" in 12px semibold `muted` with the fetch age under it in 10.5px
   (`dim`, or "stale · 3m ago" in `ansi3` when showing cached figures). Then one
   cell per limit, each at least 150px wide, sharing the row:
-  - the label in 11.5px `muted` ("5-hour window", "Weekly", "Weekly · Opus",
-    "Usage credits", …) and, right-aligned, a 10.5px semibold warning word;
-  - "% left" in 17px semibold (or "$12.40 left" for usage credits);
+  - the label in 11.5px `muted` ("5-hour window" or "Weekly") and,
+    right-aligned, a 10.5px semibold warning word;
+  - "% left" in 17px semibold;
   - a 6px bar (3px corners) on `foreground` at 8% alpha, filled to % **used**:
     `ansi2` under 75%, `ansi3` "Running low" from 75%, `ansi1` "Almost out" from 90%;
   - an 11px `dim` line: "resets in 3h 12m" (or "resets in 4d 6h" when two or more
-    days away), or the credits note "$7.60 of $20.00 used".
+    days away).
   - With no figures at all the row reads "Unavailable: <reason>" in `dim`.
 - **Body**, scrolling, 16px padding, 12px gaps, ending with a 10.5px `dim` note:
   "Estimated at Anthropic list prices · N messages in M transcripts · ~/.claude/projects".
@@ -110,15 +110,11 @@ the range changes; models past 6 are `dim`.
   Resets Nov 6 18:00"; session folder and id).
 - **Refresh:** the panel paints at once from the last saved report, then
   rescans. It rescans and rereads plan limits every 60s; reset countdowns
-  repaint every 30s. The 5-hour and weekly figures come from Claude Code's
-  status line (free, current while a session runs); the usage endpoint, for
-  per-model weekly limits and usage credits, is called at most hourly. The
-  refresh button rescans and calls the endpoint now (`--now`, still respecting
-  a rate-limit backoff); shift-click drops the scan cache and rebuilds it, and
-  calls the endpoint even during a backoff (`--force`).
-- **Limits sources:** the fetch-age line's tooltip says where each figure came
-  from and how old it is. When the newest figure is over 30 minutes old the
-  line reads "stale · …" in `ansi3`.
+  repaint every 30s. The refresh button rescans and rereads limits now;
+  shift-click drops the scan cache and rebuilds it from scratch.
+- **Limits source:** plan limits come only from Claude Code's status line (see
+  below). No API calls. When the figures are over 30 minutes old (no session
+  has redrawn its status line) the age line reads "stale · …" in `ansi3`.
 - **Today / 7d / …** are calendar days in local time ending today. "All" runs
   from the first transcript.
 
@@ -131,9 +127,8 @@ the range changes; models past 6 are `dim`.
     sparse labels), `spark`, `line` (two `window.paint_path` layers built with
     `PathBuilder`), `strip`, `heatmap`, `legend`, and the palette.
   - `aggregate.py`: the scanner, run as `python3 aggregate.py [--full]`.
-  - `limits.py`: the plan-limits fetcher, run as `python3 limits.py [--now|--force]`.
   - `statusline-tap.py`: fed Claude Code's status line JSON on stdin, keeps
-    only its `rate_limits` for `limits.py`.
+    only its `rate_limits` for the plan limits row.
   - Icons (24px stroke SVGs in `currentColor`): `gauge.svg` (bar chart),
     `refresh.svg`, `panel-right.svg`, `x.svg`.
 - **`keys.json`**: `{ "global": { "cmd-shift-u": "mod.open:cc-usage" } }`.
@@ -143,8 +138,7 @@ the range changes; models past 6 are `dim`.
 - **herdr:** `exec`, `readTextFile`, `theme`, `settings` (`dark` picks the palette),
   `props`, `closeOverlay`, `home`, `appHome`, `setShared`, `run("pane.split",
   { direction: "right", mod: "cc-usage" })`, `run("tab.new", { folder, argv })`.
-- **Programs:** `python3` (standard library only), `git` (repo lookup),
-  `security` (macOS Keychain).
+- **Programs:** `python3` (standard library only), `git` (repo lookup).
 - **`aggregate.py`** reads every `*.jsonl` under `~/.config/claude/projects` and
   `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR`, comma-separated). It keeps
   `type: "assistant"` lines with `message.usage`, skipping model `<synthetic>`,
@@ -170,19 +164,9 @@ the range changes; models past 6 are `dim`.
   ```
   It writes `{at, rate_limits}` atomically to
   `~/.cache/cc-usage-herdr/statusline-limits.json`. Without the hook the row
-  falls back to the endpoint alone.
-- **`limits.py`** merges that file with the endpoint's last good result: for a
-  limit both have (matched by label) the newer source wins; it prints
-  `{fetched, limits, detail, stale?}` with `fetched` the newest source's time.
-  For the endpoint it reads Claude Code's login with
-  `security find-generic-password -s "Claude Code-credentials" -w`
-  (`claudeAiOauth.accessToken`), calls `GET https://api.anthropic.com/api/oauth/usage`
-  with `Authorization: Bearer …` and `anthropic-beta: oauth-2025-04-20`, and
-  prints only `{fetched, limits: [{key, label, used, resets_at, left_text?, note?}]}`
-  or `{error}`. It understands the newer `limits` list (`session`, `weekly_all`,
-  `weekly_scoped` with a model or surface name) and the older keys (`five_hour`,
-  `seven_day`, `seven_day_opus`, …), and adds "Usage credits" from `spend` when
-  enabled. A good result is copied to `~/.cache/cc-usage-herdr/limits.json`.
+  shows "Unavailable". `main.js` reads that file every 60s and shows
+  `five_hour` as "5-hour window" and `seven_day` as "Weekly"; other keys are
+  ignored.
 - **Settings:** none from `addons.json`; no env vars needed. Edit the constants
   at the top of `main.js` (`REFRESH_MS`, `LIMITS_MS`) to change timing.
 
@@ -206,16 +190,6 @@ the range changes; models past 6 are `dim`.
 - **Bucket by local time**, not UTC: the day, the heatmap's weekday/hour and the
   5-hour block start (floored to the hour, as ccusage does; a new block starts
   after 5h from its start or a 5h gap).
-- **The token stays in `limits.py`.** It is never printed, logged or cached; the
-  JS only sees the figures. The endpoint is undocumented and its shape has
-  changed once, so parse both shapes and fail soft with an `{error}` (exit 0).
-  A 401 means the login expired: "run claude once to refresh it".
-  A 429 means the endpoint is rate limiting (Claude Code uses it too, and it
-  has asked for hour-long waits): any failed call writes `limits-backoff.json`
-  in the cache (Retry-After, else 2→30 minutes doubling) and no copy of the mod
-  calls again until it passes; `--force` ignores it. A long-lived
-  `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) gets 403 here, so only
-  the Keychain login works.
 - **gpui:** pills and icon buttons stop `mouse_down` propagation so the dialog
   doesn't take the click as a drag. Every hoverable or tooltipped element needs
   a unique `.id()`. The `line` chart's paths use percentage coordinates so they
@@ -223,8 +197,9 @@ the range changes; models past 6 are `dim`.
 - **Caps:** 400 sessions in the report, 150 shown; 40 blocks kept, 24 drawn;
   7 top repos; 8 folders / branches per repo; 60 days in a repo's chart; top 5
   models stacked, 6 colored.
-- **Assumes** macOS (Keychain), `python3` and `git` on the PATH, and Claude Code
-  logged in with a subscription for the limits row. Without it the rest still works.
+- **Assumes** `python3` and `git` on the PATH. The limits row needs a Claude
+  Code subscription (the status line only carries `rate_limits` then) and the
+  status line hook; without them the rest still works.
 - Prices are hard-coded; update the table when Anthropic changes them.
 
 ## Done when
@@ -235,10 +210,8 @@ the range changes; models past 6 are `dim`.
 - A second scan with no new transcript lines parses no files (report `scanned` is 0).
 - Switching range or tab, closing and reopening keeps the choice.
 - The plan limits row shows "% left" and "resets in …" matching Claude Code's
-  `/usage`; with the network off it shows the last figures marked stale.
-- With the status line hook in place, the 5-hour and weekly cells move within a
-  minute of Claude Code's status line, even while the endpoint is backing off.
-- `python3 limits.py | grep -c accessToken` prints 0.
+  `/usage`, and moves within a minute of Claude Code's status line; with no
+  session running for 30 minutes it shows the last figures marked stale.
 - Grouped by repo, a worktree's usage appears under its main repo.
 - "Resume" opens a new tab in the right folder running `claude --resume <id>`.
 - "Open beside this pane" moves it into a right-hand split; the shift-click

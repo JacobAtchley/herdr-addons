@@ -4,7 +4,7 @@
 Claude Code's status line JSON carries `rate_limits` (5-hour window and weekly
 % used, reset time as epoch seconds). Pipe that payload in from your status line
 command and this writes only that part, with a timestamp, to
-~/.cache/cc-usage-herdr/statusline-limits.json for limits.py to read:
+~/.cache/cc-usage-herdr/statusline-limits.json for the panel (main.js) to read:
 
     printf '%s' "$PAYLOAD" | python3 ~/.config/herdr-app/mods/cc-usage/statusline-tap.py
 
