@@ -1,37 +1,46 @@
 #!/usr/bin/env python3
 """Claude plan limits (what Claude Code's /usage shows): % used and reset time
-for the 5-hour window and the weekly limits.
+for the 5-hour window and the weekly limits. Prints ONLY figures as JSON:
 
-Reads Claude Code's OAuth access token from the macOS Keychain, calls
-Anthropic's usage endpoint, and prints ONLY the limit figures as JSON. The
-token never leaves this process: it is not printed, logged or cached.
+    {"fetched": <epoch>, "limits": [{"key", "label", "used", "resets_at", ...}],
+     "detail": "<where each figure came from>", "stale"?: "<why it may be old>"}
+    or {"error": "<reason>"} when there is nothing at all (exit 0, so the pane
+    can show the reason).
 
-Output: {"fetched": <epoch>, "limits": [{"key", "label", "used", "resets_at"}]}
-    or  {"error": "<reason>"} (exit 0, so the pane can show the reason).
-A copy of a good result is kept in ~/.cache/cc-usage-herdr/limits.json.
+Two sources, merged (the newer one wins for a limit both have):
 
-Rate limits: on HTTP 429 it writes ~/.cache/cc-usage-herdr/limits-backoff.json
-(Retry-After if the server sends one, else doubling from 2 to 30 minutes) and,
-until that passes, answers with an error without calling the endpoint, so every
-open copy of the mod backs off together. `--force` ignores the backoff.
+1. Claude Code's status line. Its JSON carries `rate_limits` (5-hour and weekly);
+   statusline-tap.py, piped from your status line command, keeps them in
+   ~/.cache/cc-usage-herdr/statusline-limits.json. Free and current while any
+   Claude Code session is running.
+2. Anthropic's usage endpoint, which also has the per-model weekly limits and
+   usage credits. It rate-limits hard (and Claude Code shares the login), so it
+   is called at most every ENDPOINT_SEC, or on `--now` / `--force`. Reads Claude
+   Code's OAuth token from the macOS Keychain; the token never leaves this
+   process: it is not printed, logged or cached. A good result is kept in
+   ~/.cache/cc-usage-herdr/limits.json.
 
-Freshness: a cached result younger than FRESH_SEC is printed without calling
-the endpoint, so reopening the panel or several copies of the mod share one
-fetch. `--now` (and `--force`) skip that.
+Backoff: a failed call (HTTP 429 above all) writes limits-backoff.json in the
+cache (Retry-After if sent, else doubling from 2 to 30 minutes); until it passes
+no copy of the mod calls the endpoint. `--force` ignores it.
 """
 import json
 import os
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 import urllib.error
 import urllib.request
 
 URL = "https://api.anthropic.com/api/oauth/usage"
 CACHE = os.path.expanduser("~/.cache/cc-usage-herdr/limits.json")
 BACKOFF = os.path.expanduser("~/.cache/cc-usage-herdr/limits-backoff.json")
+STATUSLINE = os.path.expanduser("~/.cache/cc-usage-herdr/statusline-limits.json")
 BACKOFF_MIN, BACKOFF_MAX = 120, 1800
-FRESH_SEC = 300
+ENDPOINT_SEC = 3600  # call the usage endpoint at most this often unless asked
+STALE_SEC = 1800     # newest figures older than this are marked stale
+SL_ROWS = (("five_hour", "5-hour window"), ("seven_day", "Weekly"))
 LABELS = {
     "five_hour": "5-hour window",
     "seven_day": "Weekly",
@@ -87,29 +96,28 @@ def mins(sec):
     return f"{max(1, round(sec / 60))}m"
 
 
-def fresh_cache():
+def read_json(path):
     try:
-        with open(CACHE) as f:
-            c = json.load(f)
-        if c.get("limits") and time.time() - float(c.get("fetched", 0)) < FRESH_SEC:
-            return c
-    except (OSError, ValueError, AttributeError, TypeError):
-        pass
-    return None
+        with open(path) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
 
 
-def main():
-    force = "--force" in sys.argv
-    if not force and "--now" not in sys.argv:
-        c = fresh_cache()
-        if c:
-            out(c)
+def ago(sec):
+    sec = max(0, sec)
+    return "just now" if sec < 60 else f"{mins(sec)} ago" if sec < 5400 else f"{sec / 3600:.0f}h ago"
+
+
+def fetch(force):
+    """One call to the usage endpoint: its result, or {"error"}."""
     until, _ = read_backoff()
     if not force and until > time.time():
-        out({"error": f"Rate limited by the usage endpoint; retrying in {mins(until - time.time())}"})
+        return {"error": f"usage endpoint backing off, next try in {mins(until - time.time())}"}
     tok = token()
     if not tok:
-        out({"error": "No Claude Code login in the Keychain"})
+        return {"error": "no Claude Code login in the Keychain"}
     req = urllib.request.Request(URL, headers={
         "Authorization": f"Bearer {tok}",
         "anthropic-beta": "oauth-2025-04-20",
@@ -119,12 +127,12 @@ def main():
         with urllib.request.urlopen(req, timeout=10) as r:
             data = json.load(r)
     except urllib.error.HTTPError as e:
-        if e.code == 429:
-            delay = write_backoff(e.headers.get("Retry-After"))
-            out({"error": f"Rate limited by the usage endpoint (HTTP 429); retrying in {mins(delay)}"})
-        out({"error": "Login expired: run claude once to refresh it" if e.code == 401 else f"Usage endpoint HTTP {e.code}"})
+        delay = write_backoff(e.headers.get("Retry-After") if e.code == 429 else None)
+        why = {429: "rate limited (HTTP 429)", 401: "login expired: run claude once to refresh it"}.get(e.code, f"HTTP {e.code}")
+        return {"error": f"usage endpoint {why}; next try in {mins(delay)}"}
     except Exception as e:
-        out({"error": f"Usage endpoint unreachable ({type(e).__name__})"})
+        delay = write_backoff(None)
+        return {"error": f"usage endpoint unreachable ({type(e).__name__}); next try in {mins(delay)}"}
 
     limits = from_list(data) or from_keys(data)
     credits = spend(data)
@@ -141,6 +149,70 @@ def main():
             json.dump(res, f)
     except OSError:
         pass
+    return res
+
+
+def statusline_rows():
+    """(rows, at) from the status line tap, or ([], 0)."""
+    d = read_json(STATUSLINE) or {}
+    rl, at = d.get("rate_limits"), d.get("at")
+    if not isinstance(rl, dict) or not isinstance(at, (int, float)):
+        return [], 0
+    rows = []
+    for key, label in SL_ROWS:
+        v = rl.get(key)
+        if not isinstance(v, dict) or not isinstance(v.get("used_percentage"), (int, float)):
+            continue
+        r = v.get("resets_at")
+        rows.append({
+            "key": key,
+            "label": label,
+            "used": float(v["used_percentage"]),
+            "resets_at": datetime.fromtimestamp(r, timezone.utc).isoformat() if isinstance(r, (int, float)) else None,
+        })
+    return rows, at
+
+
+def main():
+    force = "--force" in sys.argv
+    now = time.time()
+    ep = read_json(CACHE)
+    if not (ep and ep.get("limits")):
+        ep = None
+    err = None
+    if force or "--now" in sys.argv or not ep or now - float(ep.get("fetched", 0)) >= ENDPOINT_SEC:
+        r = fetch(force)
+        if r.get("error"):
+            err = r["error"]
+        else:
+            ep = r
+    sl, sl_at = statusline_rows()
+    ep_at = float(ep["fetched"]) if ep else 0
+
+    rows = [dict(l) for l in ep["limits"]] if ep else []
+    if sl and sl_at >= ep_at:
+        # The status line is newer: its 5-hour and weekly figures replace the endpoint's.
+        for i, row in enumerate(sl):
+            at = next((j for j, l in enumerate(rows) if l.get("label") == row["label"]), None)
+            if at is None:
+                rows.insert(min(i, len(rows)), row)
+            else:
+                rows[at] = row
+    if not rows:
+        out({"error": err or "no figures yet: open a Claude Code session (its status line feeds this)"})
+
+    parts = []
+    used_sl = bool(sl) and sl_at >= ep_at
+    if used_sl:
+        parts.append(f"{' and '.join(r['label'] for r in sl)} from Claude Code's status line ({ago(now - sl_at)})")
+    if ep:
+        parts.append(f"{'other limits' if used_sl else 'all limits'} from the usage endpoint ({ago(now - ep_at)})")
+    if err:
+        parts.append(err)
+    newest = max(sl_at, ep_at)
+    res = {"fetched": int(newest), "limits": rows, "detail": "\n".join(parts)}
+    if now - newest > STALE_SEC:
+        res["stale"] = res["detail"]
     out(res)
 
 

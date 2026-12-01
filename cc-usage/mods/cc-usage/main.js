@@ -26,10 +26,9 @@ const GROUPS = [
 ];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const REFRESH_MS = 60000;
-// The usage endpoint rate-limits hard and Claude Code shares the same login, so
-// limits load on open, on refresh, and every 20 min. limits.py also serves a
-// <5 min old cached result and backs off on 429.
-const LIMITS_MS = 1200000;
+// Plan limits: limits.py reads what Claude Code's status line saw (free) and
+// calls the rate-limited usage endpoint at most hourly, so polling it is cheap.
+const LIMITS_MS = 60000;
 // Plan limits: ./limits.py prints them (and keeps a copy in the cache file);
 // without it the row reads whatever the cache file holds.
 const LIMITS_CACHE = "/.cache/cc-usage-herdr/limits.json";
@@ -225,7 +224,7 @@ export default class CcUsage extends View {
       .child(v_flex().flex_none().gap(2)
         .child(div().text_size(12).font_semibold().text_color(t.muted).child("Plan limits"))
         .child(div().text_size(10.5).text_color(L.stale ? t.ansi3 : t.dim)
-          .tooltip(L.stale ? String(L.stale) : "Refreshed on open, on refresh and every 20 minutes")
+          .tooltip(String(L.stale || L.detail || "Refreshed every minute"))
           .child(L.fetched ? (L.stale ? `stale · ${ago(now - L.fetched)}` : ago(now - L.fetched)) : "")))
       .children(cells));
   }

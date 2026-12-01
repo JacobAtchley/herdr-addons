@@ -109,15 +109,16 @@ the range changes; models past 6 are `dim`.
   has a tooltip (day, cost, tokens, per-model split; limit "% used, % left,
   Resets Nov 6 18:00"; session folder and id).
 - **Refresh:** the panel paints at once from the last saved report, then
-  rescans. It rescans every 60s. Plan limits load on open and every 20
-  minutes, and `limits.py` answers from its cached copy when that is under 5
-  minutes old, so reopening the panel or several copies share one fetch. Reset
-  countdowns repaint every 30s. The refresh button rescans and refetches
-  limits now (`--now`, still respecting a rate-limit backoff); shift-click
-  drops the cache and rebuilds it from scratch, and refetches limits even
-  during a backoff (`--force`).
-- **Limits failing:** if the fetch fails the row keeps the last good figures,
-  marked stale, with the reason as the tooltip.
+  rescans. It rescans and rereads plan limits every 60s; reset countdowns
+  repaint every 30s. The 5-hour and weekly figures come from Claude Code's
+  status line (free, current while a session runs); the usage endpoint, for
+  per-model weekly limits and usage credits, is called at most hourly. The
+  refresh button rescans and calls the endpoint now (`--now`, still respecting
+  a rate-limit backoff); shift-click drops the scan cache and rebuilds it, and
+  calls the endpoint even during a backoff (`--force`).
+- **Limits sources:** the fetch-age line's tooltip says where each figure came
+  from and how old it is. When the newest figure is over 30 minutes old the
+  line reads "stale · …" in `ansi3`.
 - **Today / 7d / …** are calendar days in local time ending today. "All" runs
   from the first transcript.
 
@@ -130,7 +131,9 @@ the range changes; models past 6 are `dim`.
     sparse labels), `spark`, `line` (two `window.paint_path` layers built with
     `PathBuilder`), `strip`, `heatmap`, `legend`, and the palette.
   - `aggregate.py`: the scanner, run as `python3 aggregate.py [--full]`.
-  - `limits.py`: the plan-limits fetcher, run as `python3 limits.py`.
+  - `limits.py`: the plan-limits fetcher, run as `python3 limits.py [--now|--force]`.
+  - `statusline-tap.py`: fed Claude Code's status line JSON on stdin, keeps
+    only its `rate_limits` for `limits.py`.
   - Icons (24px stroke SVGs in `currentColor`): `gauge.svg` (bar chart),
     `refresh.svg`, `panel-right.svg`, `x.svg`.
 - **`keys.json`**: `{ "global": { "cmd-shift-u": "mod.open:cc-usage" } }`.
@@ -157,7 +160,21 @@ the range changes; models past 6 are `dim`.
 - **Costs**: a $/1M-token table (input, output, cache read) per model id, with
   prefix matching for dated ids and a family fallback; cache writes at 1.25× (5m)
   and 2× (1h) input; fast mode 2×. Unknown models cost 0.
-- **`limits.py`** reads Claude Code's login with
+- **Status line hook (outside this repo):** Claude Code's status line command
+  gets JSON on stdin with `rate_limits.five_hour` / `rate_limits.seven_day`
+  (`used_percentage`, `resets_at` in epoch seconds). Add to your status line
+  script, after it reads stdin into `$PAYLOAD`:
+  ```sh
+  TAP="$HOME/.config/herdr-app/mods/cc-usage/statusline-tap.py"
+  [ -n "$PAYLOAD" ] && [ -f "$TAP" ] && printf '%s' "$PAYLOAD" | python3 "$TAP" >/dev/null 2>&1
+  ```
+  It writes `{at, rate_limits}` atomically to
+  `~/.cache/cc-usage-herdr/statusline-limits.json`. Without the hook the row
+  falls back to the endpoint alone.
+- **`limits.py`** merges that file with the endpoint's last good result: for a
+  limit both have (matched by label) the newer source wins; it prints
+  `{fetched, limits, detail, stale?}` with `fetched` the newest source's time.
+  For the endpoint it reads Claude Code's login with
   `security find-generic-password -s "Claude Code-credentials" -w`
   (`claudeAiOauth.accessToken`), calls `GET https://api.anthropic.com/api/oauth/usage`
   with `Authorization: Bearer …` and `anthropic-beta: oauth-2025-04-20`, and
@@ -193,10 +210,12 @@ the range changes; models past 6 are `dim`.
   JS only sees the figures. The endpoint is undocumented and its shape has
   changed once, so parse both shapes and fail soft with an `{error}` (exit 0).
   A 401 means the login expired: "run claude once to refresh it".
-  A 429 means the endpoint is rate limiting (Claude Code polls it too):
-  `limits.py` writes `limits-backoff.json` in the cache (Retry-After, else 2→30
-  minutes doubling) and skips the call until it passes, so every open copy of
-  the mod backs off together; `--force` ignores it.
+  A 429 means the endpoint is rate limiting (Claude Code uses it too, and it
+  has asked for hour-long waits): any failed call writes `limits-backoff.json`
+  in the cache (Retry-After, else 2→30 minutes doubling) and no copy of the mod
+  calls again until it passes; `--force` ignores it. A long-lived
+  `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) gets 403 here, so only
+  the Keychain login works.
 - **gpui:** pills and icon buttons stop `mouse_down` propagation so the dialog
   doesn't take the click as a drag. Every hoverable or tooltipped element needs
   a unique `.id()`. The `line` chart's paths use percentage coordinates so they
@@ -217,6 +236,8 @@ the range changes; models past 6 are `dim`.
 - Switching range or tab, closing and reopening keeps the choice.
 - The plan limits row shows "% left" and "resets in …" matching Claude Code's
   `/usage`; with the network off it shows the last figures marked stale.
+- With the status line hook in place, the 5-hour and weekly cells move within a
+  minute of Claude Code's status line, even while the endpoint is backing off.
 - `python3 limits.py | grep -c accessToken` prints 0.
 - Grouped by repo, a worktree's usage appears under its main repo.
 - "Resume" opens a new tab in the right folder running `claude --resume <id>`.
