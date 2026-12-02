@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 CACHE_DIR = os.path.expanduser("~/.cache/cc-usage-herdr")
 CACHE = os.path.join(CACHE_DIR, "files.json")
 REPOS = os.path.join(CACHE_DIR, "repos.json")
-VERSION = 3
+VERSION = 4
 HOME = os.path.expanduser("~")
 
 # $/1M tokens: input, output, cache read. Cache writes are 1.25x (5m) and
@@ -89,21 +89,50 @@ def files():
                     yield os.path.join(d, n)
 
 
+# Session metadata lines Claude Code writes beside the messages. Internal and
+# undocumented: every field is optional and the later line wins.
+META_TYPES = (b'"ai-title"', b'"custom-title"', b'"last-prompt"', b'"pr-link"', b'"cost-state"')
+
+
+def read_meta(e, meta):
+    sid = e.get("sessionId")
+    if not sid:
+        return
+    m = meta.setdefault(sid, {})
+    t = e.get("type")
+    if t == "ai-title" and e.get("aiTitle"):
+        m["ai"] = e["aiTitle"]
+    elif t == "custom-title" and e.get("customTitle"):
+        m["title"] = e["customTitle"]
+    elif t == "last-prompt" and e.get("lastPrompt"):
+        m["prompt"] = e["lastPrompt"]
+    elif t == "pr-link" and e.get("prUrl"):
+        m["pr"] = {"n": e.get("prNumber"), "url": e["prUrl"], "repo": e.get("prRepository") or ""}
+    elif t == "cost-state":
+        a, r = e.get("totalLinesAdded"), e.get("totalLinesRemoved")
+        if isinstance(a, int) and isinstance(r, int):
+            m["add"], m["rm"] = a, r
+
+
 # A row: [key, ts_epoch, model, cwd, session, branch, in, out, cw5m, cw1h, cr, fast, sidechain]
-def parse(path, start, rows):
+def parse(path, start, rows, meta):
     with open(path, "rb") as f:
         f.seek(start)
         data = f.read()
     end = data.rfind(b"\n") + 1  # leave a half-written last line for next time
     for line in data[:end].split(b"\n"):
-        if b'"usage"' not in line or b'"assistant"' not in line:
+        usage = b'"usage"' in line and b'"assistant"' in line
+        if not usage and not any(m in line for m in META_TYPES):
             continue
         try:
             e = json.loads(line)
         except ValueError:
             continue
         if e.get("type") != "assistant":
+            read_meta(e, meta)
             continue
+        if e.get("entrypoint") and e.get("sessionId") and not e.get("isSidechain"):
+            meta.setdefault(e["sessionId"], {})["entry"] = e["entrypoint"]
         msg = e.get("message") or {}
         u = msg.get("usage") or {}
         model = msg.get("model") or "?"
@@ -219,10 +248,11 @@ def main():
         if ent and ent["size"] == st.st_size and ent["mtime"] == st.st_mtime:
             continue
         if not ent or st.st_size < ent["off"]:
-            ent = {"off": 0, "rows": []}
+            ent = {"off": 0, "rows": [], "meta": {}}
         rows = {r[0]: r for r in ent["rows"]}
-        off = parse(p, ent["off"], rows)
-        fc[p] = {"size": st.st_size, "mtime": st.st_mtime, "off": off, "rows": list(rows.values())}
+        fmeta = ent.get("meta") or {}
+        off = parse(p, ent["off"], rows, fmeta)
+        fc[p] = {"size": st.st_size, "mtime": st.st_mtime, "off": off, "rows": list(rows.values()), "meta": fmeta}
         scanned += 1
     for p in list(fc):
         if p not in seen:
@@ -238,6 +268,12 @@ def main():
             if o is None or r[7] > o[7]:
                 all_rows[r[0]] = r
     rows = sorted(all_rows.values(), key=lambda r: r[1])
+
+    # Session metadata across files, oldest file first so the newest wins.
+    smeta = {}
+    for ent in sorted(fc.values(), key=lambda e: e["mtime"]):
+        for sid, m in (ent.get("meta") or {}).items():
+            smeta.setdefault(sid, {}).update(m)
 
     # Folder -> repo, cached (git calls are the slow part).
     repo_cache = {} if full else load_json(REPOS, {})
@@ -350,6 +386,13 @@ def main():
     for s in sess:
         s["model"] = max(s["models"], key=s["models"].get) if s["models"] else ""
         del s["models"]
+        m = smeta.get(s["id"]) or {}
+        title = m.get("title") or m.get("ai")
+        if title:
+            s["title"] = title
+        for k in ("prompt", "pr", "add", "rm", "entry"):
+            if k in m:
+                s[k] = m[k]
 
     report = {
         "generated": now,
