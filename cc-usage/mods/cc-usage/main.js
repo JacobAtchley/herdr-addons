@@ -67,12 +67,18 @@ function when(ts) {
   return `${shortDay(dayKey(d))} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 const tokens = (v) => v[1] + v[2] + v[3] + v[4];
+// Where a session ran (Claude Code's `entrypoint`); interactive CLI gets no tag.
+function entryTag(e) {
+  if (!e || e === "cli") return "";
+  if (e.startsWith("sdk")) return "sdk";
+  return e.replace(/^claude-/, "");
+}
 
 // ---- sortable tables
 // A column: { key, label, num (numbers sort largest first on the first click), get(row) }.
 const SESSION_COLS = [
   { key: "end", label: "Last active", num: true, get: (s) => s.end },
-  { key: "repo", label: "Repo · branch", get: (s) => `${s.repo} ${s.branch || s.folder}` },
+  { key: "repo", label: "Session", get: (s) => `${s.title || s.repo} ${s.repo} ${s.branch || s.folder}` },
   { key: "model", label: "Model", get: (s) => s.model },
   { key: "length", label: "Length", num: true, get: (s) => s.end - s.start },
   { key: "cost", label: "Cost", num: true, get: (s) => s.cost },
@@ -708,11 +714,9 @@ export default class CcUsage extends View {
     const rows = list.map((s) =>
       h_flex().id(`s-${s.id}`).gap(12).items_center().px(12).py(7).border_b(1).border_color(alpha(t.border, 0.6))
         .hover((st) => st.bg(t.hover))
-        .tooltip(`${s.folder}\n${s.id} · ${s.msgs} msgs`)
+        .tooltip(this.sessionTip(s))
         .child(div().w(96).flex_none().text_size(12).text_color(t.muted).child(when(s.end)))
-        .child(v_flex().flex_1().min_w(140)
-          .child(div().truncate().text_size(12.5).text_color(t.foreground).child(s.repo))
-          .child(div().truncate().text_size(11).text_color(t.dim).child(s.branch || s.folder)))
+        .child(this.sessionName(t, s))
         .child(h_flex().w(110).flex_none().gap(6).items_center()
           .child(div().w(8).h(8).rounded(2).flex_none().bg(this.modelColor(s.model)))
           .child(div().truncate().text_size(12).text_color(t.muted).child(s.model.replace("claude-", ""))))
@@ -740,6 +744,37 @@ export default class CcUsage extends View {
             .child(div().text_size(12).text_color(t.foreground).child(this.repoFilter))
             .child(div().text_size(11).text_color(t.dim).child("✕")))))
       .child(v_flex().rounded(10).bg(t.background).border(1).border_color(t.border).overflow_hidden().child(head).children(rows));
+  }
+
+  sessionTip(s) {
+    const lines = [];
+    if (s.prompt) lines.push(`Last prompt: ${s.prompt}`, "");
+    if (s.pr) lines.push(`PR: ${s.pr.url}`);
+    lines.push(s.folder, `${s.id} · ${s.msgs} msgs${s.entry ? ` · ${s.entry}` : ""}`);
+    return lines.join("\n");
+  }
+
+  // Title (your /rename, else Claude's auto title) over repo · branch, with
+  // badges: where it ran, its PR, lines changed. Falls back to repo / branch.
+  sessionName(t, s) {
+    const where = s.branch || s.folder;
+    const tag = entryTag(s.entry);
+    const top = h_flex().gap(6).items_center().min_w(0)
+      .child(div().truncate().text_size(12.5).text_color(t.foreground).child(s.title || s.repo))
+      .when(Boolean(tag), (el) => el.child(
+        div().flex_none().px(5).rounded(4).bg(t.raised).text_size(10).text_color(t.muted).child(tag)));
+    const bottom = h_flex().gap(8).items_center().min_w(0)
+      .child(div().truncate().text_size(11).text_color(t.dim).child(s.title ? `${s.repo} · ${where}` : where))
+      .when(Boolean(s.pr), (el) => el.child(
+        div().id(`pr-${s.id}`).flex_none().text_size(11).text_color(t.accent).cursor_pointer()
+          .tooltip(`Open ${s.pr.repo ? s.pr.repo + " " : ""}#${s.pr.n} in the browser`)
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(s.pr.url); })
+          .child(`#${s.pr.n}`)))
+      .when((s.add || 0) + (s.rm || 0) > 0, (el) => el
+        .child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${s.add}`))
+        .child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${s.rm}`)));
+    return v_flex().flex_1().min_w(140).child(top).child(bottom);
   }
 
   render(cx) {

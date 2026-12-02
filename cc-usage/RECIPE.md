@@ -82,8 +82,14 @@ and "Sessions in <repo> →".
 
 **Sessions**: "N sessions" (or "N sessions · newest 150 shown"), an optional
 repo filter chip with ✕, and a table: Last active (96px, "Nov 6 14:05"),
-repo with branch (or folder) under it, model with an 8px color square,
-length ("1h 05m"), cost with a 3px bar, tokens, and "Resume" in `accent`.
+Session, model with an 8px color square, length ("1h 05m"), cost with a 3px
+bar, tokens, and "Resume" in `accent`. The Session cell shows the title (your
+`/rename`, else Claude's automatic title) in 12.5px `foreground`, plus a 10px
+`muted` tag on `raised` when the session didn't run from the CLI ("sdk",
+"vscode", "desktop"). Under it, in 11px: "repo · branch" (or folder) in `dim`,
+the session's PR as "#13" in `accent` (click opens it in the browser), and
+lines changed as "+278" in `ansi2` and "−39" in `ansi1`. With no title it
+falls back to repo over branch.
 
 **Colors.** Series colors are a fixed categorical palette. Dark:
 `#3987e5 #d95926 #199e70 #c98500 #d55181 #008300 #9085e9 #e66767`; light:
@@ -107,7 +113,8 @@ the range changes; models past 6 are `dim`.
   `claude --resume <id>`.
 - **Hovers:** every bar, heatmap cell, strip part, limit cell and session row
   has a tooltip (day, cost, tokens, per-model split; limit "% used, % left,
-  Resets Nov 6 18:00"; session folder and id).
+  Resets Nov 6 18:00"; session: your last prompt, PR link, folder, id and
+  entrypoint).
 - **Refresh:** the panel paints at once from the last saved report, then
   rescans. It rescans and rereads plan limits every 60s; reset countdowns
   repaint every 30s. The refresh button rescans and rereads limits now;
@@ -144,12 +151,16 @@ the range changes; models past 6 are `dim`.
   `type: "assistant"` lines with `message.usage`, skipping model `<synthetic>`,
   and stores a row per `message.id:requestId`: time, model, cwd, sessionId,
   gitBranch, input, output, 5m and 1h cache writes, cache reads, `speed: "fast"`,
-  `isSidechain`. It prints one JSON report: per-day vectors
+  `isSidechain`. It also keeps per-session metadata lines, the latest of each
+  winning: `custom-title` (`customTitle`), `ai-title` (`aiTitle`),
+  `last-prompt` (`lastPrompt`), `pr-link` (`prNumber`, `prUrl`,
+  `prRepository`), `cost-state` (`totalLinesAdded`, `totalLinesRemoved`), and
+  the main thread's `entrypoint` from assistant lines. It prints one JSON report: per-day vectors
   `[cost, in, out, cacheWrite, cacheRead, msgs]` for all, each repo, folder,
   repo+branch and model; the newest 400 sessions; the last 40 5-hour blocks and
   the active one (burn rate, tokens/min, projected cost, minutes left); the
   30-day heatmap; subagent share. Cache in `~/.cache/cc-usage-herdr/`:
-  `files.json` (rows and byte offset per transcript), `repos.json` (folder →
+  `files.json` (rows, session metadata and byte offset per transcript), `repos.json` (folder →
   repo), `report.json` (the last report), `lock`.
 - **Costs**: a $/1M-token table (input, output, cache read) per model id, with
   prefix matching for dated ids and a family fallback; cache writes at 1.25× (5m)
@@ -194,6 +205,11 @@ the range changes; models past 6 are `dim`.
   doesn't take the click as a drag. Every hoverable or tooltipped element needs
   a unique `.id()`. The `line` chart's paths use percentage coordinates so they
   scale with the card. Width-dependent columns come from `on_size_change`.
+- **Session metadata is undocumented.** Titles, prompts, PR links and line
+  counts are Claude Code's own internal transcript lines and can change; treat
+  every field as optional. The byte filter must let those lines through, not
+  just usage lines. Bump the cache `VERSION` when you add a field, so old
+  caches (which hold only rows) rebuild.
 - **Caps:** 400 sessions in the report, 150 shown; 40 blocks kept, 24 drawn;
   7 top repos; 8 folders / branches per repo; 60 days in a repo's chart; top 5
   models stacked, 6 colored.
