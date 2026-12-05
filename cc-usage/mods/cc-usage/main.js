@@ -107,6 +107,39 @@ function loadSort(name, fallback) {
   return fallback;
 }
 
+// ---- sortable tables
+// A column: { key, label, num (numbers sort largest first on the first click), get(row) }.
+const SESSION_COLS = [
+  { key: "end", label: "Last active", num: true, get: (s) => s.end },
+  { key: "repo", label: "Repo · branch", get: (s) => `${s.repo} ${s.branch || s.folder}` },
+  { key: "model", label: "Model", get: (s) => s.model },
+  { key: "length", label: "Length", num: true, get: (s) => s.end - s.start },
+  { key: "cost", label: "Cost", num: true, get: (s) => s.cost },
+  { key: "tokens", label: "Tokens", num: true, get: (s) => s.tokens },
+];
+const PROJECT_COLS = [
+  { key: "name", label: "", get: (x) => x.g.label },
+  { key: "cost", label: "Cost", num: true, get: (x) => x.v[0] },
+  { key: "tokens", label: "Tokens", num: true, get: (x) => tokens(x.v) },
+  { key: "msgs", label: "Msgs", num: true, get: (x) => x.v[5] },
+  { key: "last", label: "Last", num: true, get: (x) => x.g.last ?? 0 },
+];
+function sortBy(list, cols, sort) {
+  const col = cols.find((c) => c.key === sort.key) ?? cols[0];
+  const dir = sort.dir === "asc" ? 1 : -1;
+  const cmp = col.num
+    ? (a, b) => (col.get(a) - col.get(b)) * dir
+    : (a, b) => String(col.get(a)).localeCompare(String(col.get(b)), undefined, { sensitivity: "base" }) * dir;
+  return [...list].sort(cmp);
+}
+function loadSort(name, fallback) {
+  try {
+    const s = JSON.parse(localStorage.getItem(name) ?? "null");
+    if (s?.key && (s.dir === "asc" || s.dir === "desc")) return s;
+  } catch {}
+  return fallback;
+}
+
 // ---- data
 
 function dayRange(days, first) {
