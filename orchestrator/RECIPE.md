@@ -165,7 +165,11 @@ sessions running.".
   read). Otherwise it is the last tab, from `localStorage` key `tab`. The
   default is Sessions. `props.session` opens straight into that transcript.
 - **Clicks.** A session row opens its transcript and the back arrow returns.
-  A PR row opens the PR's URL with `open`. "Open in dashboard", "Workflow"
+  A PR row opens the PR in the `ado-prs` review view as a 94% x 92% dialog
+  on top (`props.review = {project, repoId, id, returnTo: "Orchestrator"}`,
+  project and repo name parsed from the PR's `url`; ado-prs resolves the
+  name to the repo id). A URL that doesn't parse opens with `open`, as does
+  the row's external icon. "Open in dashboard", "Workflow"
   and the external icon open dashboard pages (`/`, `/sessions/<id>`,
   `/workflows/<item>`). Markdown links that start with http(s) open in the
   browser.

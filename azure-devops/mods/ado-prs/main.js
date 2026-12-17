@@ -4,7 +4,8 @@
 // row opens the review view (review/view.js) in place of the list; the external
 // icon opens the PR in the browser. The PR id box looks up any one PR by id,
 // including closed or older ones, and opens its review.
-// props.review = {project, repoId, id} opens one PR's review directly.
+// props.review = {project, repoId, id} opens one PR's review directly; repoId
+// may also be the repository's name.
 //
 // Opens as a dialog (mod.open:ado-prs), or as a pane beside a shell.
 
@@ -71,6 +72,8 @@ const COL_W = { author: 140, votes: 90, feedback: 72, age: 44, ready: 64 };
 // Three 24px action icons with 2px gaps.
 const ACTIONS_W = 76;
 
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const AZ = ["az", "/opt/homebrew/bin/az", "/usr/local/bin/az"];
 
 async function az(args) {
@@ -132,6 +135,12 @@ export default class AdoPrs extends View {
     cx.spawn(async (cx) => {
       try {
         await this.ensureOrg();
+        // A repo name (e.g. parsed from a PR URL by another mod) is resolved to its
+        // id, so drafts and caches stay keyed the same as when opened from the list.
+        if (!GUID.test(String(repoId))) {
+          const url = `https://dev.azure.com/${this.org}/${encodeURIComponent(project)}/_apis/git/repositories/${encodeURIComponent(repoId)}?api-version=7.1`;
+          repoId = (await rest("get", url))?.id ?? repoId;
+        }
         this.review?.dispose();
         this.review = new Review(this.reviewHost(), { project, repoId, id, file }, cx);
       } catch (e) {

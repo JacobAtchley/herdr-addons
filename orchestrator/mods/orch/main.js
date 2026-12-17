@@ -74,6 +74,16 @@ function clock(ts) {
 const phaseLabel = (p) => (p ? String(p).replace(/_/g, " ") : "");
 const itemOf = (wf) => `${wf.source_type}-${wf.source_id}`;
 const msg = (e) => String(e?.message ?? e);
+// {project, repoId (the repo's name), id} from an ADO PR URL, either
+// dev.azure.com/<org>/<project>/_git/<repo>/pullrequest/<id> or
+// <org>.visualstudio.com/[DefaultCollection/]<project>/_git/<repo>/pullrequest/<id>.
+function adoPrRef(url) {
+  const m = /\/([^/]+)\/_git\/([^/?#]+)\/pullrequest\/(\d+)/i.exec(String(url ?? ""));
+  if (!m) return null;
+  const dec = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
+  return { project: dec(m[1]), repoId: dec(m[2]), id: Number(m[3]) };
+}
+
 function parseJson(s) { try { return s ? JSON.parse(s) : null; } catch { return null; } }
 // A tool call's command or path, from its raw input.
 function toolSummary(raw) {
@@ -327,6 +337,19 @@ export default class Orchestrator extends View {
 
   browse(url) {
     if (url) exec("open", [url]).catch((e) => notify({ title: "Couldn't open", body: msg(e), level: "error" }));
+  }
+
+  // Open a PR in the ado-prs review view (votes, comments, diffs) as a dialog
+  // on top of this one, as ado-feed does; its back arrow and Esc return here.
+  // The inbox has no repo id, so project and repo come from the PR's URL
+  // (ado-prs resolves the repo name). Anything else opens in the browser.
+  openPr(p) {
+    const ref = adoPrRef(p.url);
+    if (!ref) return this.browse(p.url);
+    openOverlay({
+      mod: "ado-prs", kind: "dialog", width: 0.94, height: 0.92,
+      props: { review: { ...ref, id: Number(p.pr_id) || ref.id, returnTo: "Orchestrator" } },
+    });
   }
 
   // Reopen this view (tab, and the open session if any) as a pane beside the focused one.
@@ -751,7 +774,7 @@ export default class Orchestrator extends View {
     const meta = [p.repo_name, `!${p.pr_id}`, `${String(p.source_branch ?? "").replace(/^refs\/heads\//, "")} → ${String(p.target_branch ?? "").replace(/^refs\/heads\//, "")}`];
     return v_flex().id(`p-${p.pr_id}-${review ? "r" : "m"}`).px(10).py(7).gap(3).rounded(6).cursor_pointer()
       .hover((x) => x.bg(t.hover))
-      .on_click(() => this.browse(p.url))
+      .on_click(() => this.openPr(p))
       .child(h_flex().gap(12).items_center()
         .child(v_flex().flex_1().min_w(0).gap(2)
           .child(h_flex().gap(6).items_center().min_w(0)
