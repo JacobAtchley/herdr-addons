@@ -9,9 +9,9 @@
 // way). An empty field with no format yet is written as Markdown.
 
 import { div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, Popover } from "gpui-base";
 import { exec, notify, openOverlay, appHome } from "herdr";
-import { az, get, patch, ago, lastSegment, typeColor, stateColor, ADO_RESOURCE } from "./ado.js";
+import { az, get, patch, ago, lastSegment, typeColor, stateColor, loadUsers, ADO_RESOURCE } from "./ado.js";
 
 const ICON = (n) => `mods/ado-workitems/${n}.svg`;
 // Rich fields shown first, in this order; other HTML fields of the type follow.
@@ -399,7 +399,9 @@ export class Detail {
     this.edit = {
       title: mk(f["System.Title"]),
       state: f["System.State"],
-      assigned: mk(f["System.AssignedTo"]?.uniqueName ?? "", "Email, or blank for unassigned"),
+      // The picked person's email ("" = unassigned), and the picker's state.
+      assigned: f["System.AssignedTo"]?.uniqueName ?? "",
+      who: { open: false, filter: this.whoFilter() },
       priority: f["Microsoft.VSTS.Common.Priority"] ?? null,
       points: mk(this.meta.points ? f[this.meta.points] : ""),
       iteration: mk(f["System.IterationPath"]),
@@ -409,7 +411,99 @@ export class Detail {
     };
     this.saveError = null;
     this.confirmDiscard = false;
+    this.loadPeople(cx);
     cx.notify();
+  }
+
+  // ---- assignee picker
+
+  // The org's people, once per Detail (loadUsers caches across them).
+  loadPeople(cx) {
+    if (this.people?.list) return;
+    this.people = { loading: true };
+    cx.spawn(async (cx) => {
+      try {
+        this.people = { list: await loadUsers(this.org) };
+      } catch (e) {
+        this.people = { error: String(e?.message ?? e) };
+      } finally {
+        cx.notify();
+      }
+    });
+  }
+
+  whoFilter() {
+    const s = InputState.new({ placeholder: "Filter people…" });
+    s.on("change", (_e, cx) => cx.notify());
+    // Enter picks the first match.
+    s.on("submit", (_e, cx) => { const [first] = this.whoOptions(); if (first) this.pickWho(first.email, cx); });
+    return s;
+  }
+
+  // Unassigned, then the people matching the filter. The current assignee is
+  // kept even if they aren't in the org list (left the org, a group…).
+  whoOptions() {
+    const cur = this.f["System.AssignedTo"];
+    const list = [...(this.people?.list ?? [])];
+    if (cur?.uniqueName && !list.some((u) => u.email.toLowerCase() === cur.uniqueName.toLowerCase())) {
+      list.unshift({ name: cur.displayName ?? cur.uniqueName, email: cur.uniqueName });
+    }
+    const q = this.edit.who.filter.value().trim().toLowerCase();
+    const all = [{ name: "Unassigned", email: "" }, ...list];
+    return q ? all.filter((u) => `${u.name} ${u.email}`.toLowerCase().includes(q)) : all;
+  }
+
+  whoName(email) {
+    if (!email) return "Unassigned";
+    const lc = email.toLowerCase();
+    const cur = this.f["System.AssignedTo"];
+    if (cur?.uniqueName?.toLowerCase() === lc) return cur.displayName ?? email;
+    return this.people?.list?.find((u) => u.email.toLowerCase() === lc)?.name ?? email;
+  }
+
+  pickWho(email, cx) {
+    this.edit.assigned = email;
+    this.edit.who.open = false;
+    cx.notify();
+  }
+
+  whoPicker(t) {
+    const e = this.edit;
+    const w = e.who;
+    const cur = e.assigned.toLowerCase();
+    const trigger = h_flex().id("d-who").h(28).w_full().px(8).gap(6).items_center().rounded(6).cursor_pointer()
+      .bg(t.background).border(1).border_color(w.open ? t.accent : t.input)
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(e.assigned ? t.foreground : t.dim).child(this.whoName(e.assigned)))
+      .child(svg(ICON("chev-down")).size(12).flex_none().text_color(t.muted));
+    const p = this.people ?? {};
+    const opts = w.open ? this.whoOptions() : [];
+    const option = (u, i) => h_flex().id(`who-${i}`).px(8).py(5).gap(8).items_center().rounded(4).cursor_pointer()
+      .when(u.email.toLowerCase() === cur, (el) => el.bg(t.selected))
+      .hover((s) => s.bg(t.hover))
+      .on_click((_ev, cx) => this.pickWho(u.email, cx))
+      .child(div().flex_none().w(12).text_size(12).text_color(t.accent).child(u.email.toLowerCase() === cur ? "✓" : ""))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(u.email ? t.foreground : t.muted).child(u.name))
+      .when(Boolean(u.email), (el) => el.child(div().flex_none().max_w(180).truncate().text_size(11).text_color(t.dim).child(u.email)));
+    const status = p.loading ? "Loading people…" : p.error ? `Couldn't load people: ${p.error}` : null;
+    return Popover.new("d-who-menu")
+      .anchor("top_left")
+      .open(w.open)
+      .on_open_change((open, cx) => {
+        w.open = open;
+        if (open) {
+          w.filter.set_value("");
+          if (p.error) this.loadPeople(cx);
+          cx.timer.after(0, () => w.filter.focus());
+        }
+        cx.notify();
+      })
+      .trigger(trigger)
+      .content(v_flex().w(320).p(4).gap(4).rounded(8).border(1).border_color(t.border).bg(t.raised)
+        .child(h_flex().h(26).px(8).rounded(6).bg(t.background).border(1).border_color(t.input).items_center()
+          .child(Input.new(w.filter).h_full().w_full().text_size(12).text_color(t.foreground)))
+        .when(Boolean(status), (el) => el.child(div().px(8).py(4).text_size(11.5).text_color(p.error ? t.blocked : t.dim).child(status)))
+        .child(div().id("d-who-list").max_h(280).overflow_y_scrollbar().child(v_flex().gap(1).children(opts.map(option))))
+        .when(!p.loading && opts.length === 0, (el) => el.child(div().px(8).py(4).text_size(11.5).text_color(t.dim).child("No one matches"))));
   }
 
   ops() {
@@ -420,8 +514,7 @@ export class Detail {
     const title = e.title.value().trim();
     if (title !== (f["System.Title"] ?? "")) set("System.Title", title);
     if (e.state !== f["System.State"]) set("System.State", e.state);
-    const who = e.assigned.value().trim();
-    if (who !== (f["System.AssignedTo"]?.uniqueName ?? "")) set("System.AssignedTo", who);
+    if (e.assigned.toLowerCase() !== (f["System.AssignedTo"]?.uniqueName ?? "").toLowerCase()) set("System.AssignedTo", e.assigned);
     if (this.meta.hasPriority && e.priority !== (f["Microsoft.VSTS.Common.Priority"] ?? null)) set("Microsoft.VSTS.Common.Priority", e.priority);
     if (this.meta.points) {
       const p = e.points.value().trim();
@@ -620,7 +713,7 @@ export class Detail {
       .child(this.field(t, "State", h_flex().flex_wrap().gap(5).children(states.map((s) =>
         this.pill(t, `st-${s.name}`, s.name, e.state === s.name, (_ev, cx) => { e.state = s.name; cx.notify(); }, stateColor(t, s.name))))))
       .child(h_flex().gap(16).flex_wrap()
-        .child(v_flex().w(320).child(this.field(t, "Assigned to", this.input(t, e.assigned))))
+        .child(v_flex().w(320).child(this.field(t, "Assigned to", this.whoPicker(t))))
         .when(m.hasPriority, (el) => el.child(this.field(t, "Priority", h_flex().gap(4).children(PRIORITIES.map((p) =>
           this.pill(t, `pr-${p}`, `P${p}`, e.priority === p, (_ev, cx) => { e.priority = e.priority === p ? null : p; cx.notify(); }))))))
         .when(Boolean(m.points), (el) => el.child(v_flex().w(90).child(this.field(t, m.names.get(m.points) ?? "Points", this.input(t, e.points))))))

@@ -43,6 +43,28 @@ export const get = (url, query) => rest("get", url, { query });
 export const post = (url, body, query) => rest("post", url, { body, query });
 export const patch = (url, ops) => rest("patch", url, { body: ops, contentType: "application/json-patch+json" });
 
+// The org's people (Graph users: Entra ID and Microsoft accounts, so no
+// build or service identities), for the assignee picker. Cached per org for
+// the session; a failed load is retried on the next call.
+// → [{ name, email }] sorted by name.
+const users = new Map();
+export function loadUsers(org) {
+  if (!users.has(org)) {
+    const p = get(`https://vssps.dev.azure.com/${org}/_apis/graph/users?subjectTypes=aad,msa&api-version=7.1-preview.1`,
+      "value[].{name:displayName,email:principalName,mail:mailAddress}")
+      .then((list) => {
+        const seen = new Set();
+        return (list ?? [])
+          .map((u) => ({ name: u.name || u.email || u.mail, email: u.email || u.mail }))
+          .filter((u) => u.email && !seen.has(u.email.toLowerCase()) && seen.add(u.email.toLowerCase()))
+          .sort((a, b) => a.name.localeCompare(b.name));
+      });
+    p.catch(() => users.delete(org));
+    users.set(org, p);
+  }
+  return users.get(org);
+}
+
 export async function defaultOrg() {
   const cfg = await az(["devops", "configure", "-l"]);
   const m = cfg.match(/organization\s*=\s*(\S+)/);

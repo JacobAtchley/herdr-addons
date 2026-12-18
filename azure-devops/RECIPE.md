@@ -384,7 +384,11 @@ red-tinted banner says which kind didn't load.
 - **Editing a work item.** Edit turns the facts into inputs:
   - Title
   - State, as pills of the type's states
-  - Assigned to, as an email, blank for unassigned
+  - Assigned to, as a dropdown of the org's people. It opens with a filter
+    box (focused; Enter picks the first match) over a list of at most 280px:
+    "Unassigned" first, then each person's name and email, the current pick
+    marked ✓. The current assignee stays in the list even if they're not in
+    the org's people.
   - Priority, as P1 to P4 pills; click again to clear
   - points, which must be a number
   - Iteration, Area, and Tags (`tag; tag`)
@@ -495,6 +499,10 @@ red-tinted banner says which kind didn't load.
     loads `wit/workitems/{id}`, the type's `fields` and `states`, the org's HTML
     fields (`wit/fields`, `type=='html'`) and the comments
     (`api-version=7.1-preview.4`).
+  - The assignee dropdown's people come from `ado.js` `loadUsers`:
+    `vssps.dev.azure.com/{org}/_apis/graph/users?subjectTypes=aad,msa`, deduped
+    by email and sorted by name, cached per org for the session. It loads when
+    Edit is pressed; a failed load retries when the dropdown is next opened.
   - Images are cached in `<appHome>/cache/ado-workitems/`. They download with
     `az rest --output-file` for Azure DevOps URLs (dev.azure.com and the legacy ADO domain), and with
     `curl` otherwise. `sips` reads their size and makes a 3000px display copy
